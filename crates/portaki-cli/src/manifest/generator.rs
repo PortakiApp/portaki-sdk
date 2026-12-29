@@ -581,8 +581,9 @@ pub fn write_manifest(manifest: &ModuleManifest, dest: &Path) -> Result<()> {
 /// another, so a module could have its manifest regenerated from six-week-old emissions on every
 /// build — the published version, the operations, the surfaces all silently stale.
 ///
-/// Only the module's own crate is considered (`build/<crate>-<hash>/out/portaki-emissions`): in
-/// a `target/` shared by a workspace, another member's emissions are just as fresh and wrong.
+/// Only the module's own crate is considered (`build/<crate>-<hash>/out/portaki-emissions`, or
+/// `build/<crate>/<hash>/out/portaki-emissions` with recent versions of Cargo): in a `target/`
+/// shared by a workspace, another member's emissions are just as fresh and wrong.
 pub fn find_emissions_dir(module_root: &Path) -> Option<PathBuf> {
     find_emissions_dir_in(&module_root.join("target"), module_root)
 }
@@ -601,10 +602,10 @@ pub fn find_emissions_dir_in(target: &Path, module_root: &Path) -> Option<PathBu
         .ok()
         .and_then(|cargo| package_name(&cargo));
 
-    // `target/<triple>/<profile>/build/<crate>-<hash>/out/portaki-emissions` is six levels deep;
+    // `target/<triple>/<profile>/build/<crate>/<hash>/out/portaki-emissions` is seven levels deep;
     // walking further only reads compiled artifacts.
     let all: Vec<PathBuf> = WalkDir::new(&target)
-        .max_depth(6)
+        .max_depth(7)
         .into_iter()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_dir() && entry.file_name() == "portaki-emissions")
@@ -627,7 +628,8 @@ pub fn find_emissions_dir_in(target: &Path, module_root: &Path) -> Option<PathBu
         .cloned()
 }
 
-/// Whether `…/build/<crate>-<hash>/out/portaki-emissions` belongs to `crate_name`.
+/// Whether `…/build/<crate>-<hash>/out/portaki-emissions`, or the `<crate>/<hash>` layout of
+/// recent versions of Cargo, belongs to `crate_name`.
 ///
 /// The hash is checked to be one: `ical-` prefixes both `ical-sync-9f3a…` and a crate named
 /// `ical`, and only the remainder tells them apart.
@@ -638,10 +640,16 @@ fn built_for(emissions_dir: &Path, crate_name: &str) -> bool {
     let Some(dir_name) = build_dir.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    dir_name
-        .strip_prefix(crate_name)
-        .and_then(|rest| rest.strip_prefix('-'))
-        .is_some_and(|hash| !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit()))
+    let is_hash = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit());
+    let nested = build_dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == crate_name);
+    (nested && is_hash(dir_name))
+        || dir_name
+            .strip_prefix(crate_name)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(is_hash)
 }
 
 /// The latest write inside an emission tree — its files; the directory itself only when empty.
@@ -751,6 +759,29 @@ mod emissions_dir_tests {
         );
 
         assert_eq!(find_emissions_dir(root.path()), Some(mine));
+    }
+
+    /// Cargo moved from `build/<crate>-<hash>` to `build/<crate>/<hash>`: a `target/` that saw
+    /// both holds a leftover of the other one, whichever version built last.
+    #[test]
+    fn both_cargo_layouts_are_read_and_the_stale_one_is_ignored() {
+        let flat = "wasm32-unknown-unknown/release/build/ical-sync-447cb326d508cae4";
+        let nested = "wasm32-unknown-unknown/release/build/ical-sync/549b73a2972e1799";
+        for (latest, leftover) in [(nested, flat), (flat, nested)] {
+            let root = module("ical-sync");
+            let now = SystemTime::now();
+            let mine = emissions(root.path(), latest, now - Duration::from_secs(60));
+            assert_eq!(find_emissions_dir(root.path()), Some(mine.clone()));
+
+            emissions(root.path(), leftover, now - Duration::from_secs(3600));
+            // Another member of the workspace, fresher.
+            emissions(
+                root.path(),
+                "wasm32-unknown-unknown/release/build/weather/0123abcd",
+                now,
+            );
+            assert_eq!(find_emissions_dir(root.path()), Some(mine));
+        }
     }
 
     #[test]
