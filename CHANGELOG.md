@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [10.17.2](https://github.com/PortakiApp/portaki-sdk/compare/v10.17.1...v10.17.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **cli:** read emissions in Cargo's new layout ([41b13f1](https://github.com/PortakiApp/portaki-sdk/commit/41b13f1a0993b71a7419ae82cba0dd70153804d3))
+
 ## [10.17.1](https://github.com/PortakiApp/portaki-sdk/compare/v10.17.0...v10.17.1) (2026-12-28)
 
 
