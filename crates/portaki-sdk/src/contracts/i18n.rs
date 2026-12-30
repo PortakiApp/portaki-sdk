@@ -7,11 +7,42 @@
 //! platform stores one text per language and a save from the host form writes the host's
 //! language only, keeping the others.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::context::Context;
+
+type Bundle = Rc<serde_json::Map<String, serde_json::Value>>;
+
+thread_local! {
+    /// The module's own bundles, read once: a form builds hundreds of texts in one call.
+    static PARSED: RefCell<Vec<(&'static str, Bundle)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Reads a flat JSON object; one that does not parse has no key.
+fn parse_bundle(json: &str) -> Bundle {
+    Rc::new(serde_json::from_str(json).unwrap_or_default())
+}
+
+/// [`parse_bundle`], once per embedded bundle. `'static` is what makes keeping it safe.
+fn parsed_bundle(json: &'static str) -> Bundle {
+    PARSED.with_borrow_mut(|parsed| {
+        // By address first; by text when the compiler embedded the same file twice.
+        let known = parsed
+            .iter()
+            .find(|(text, _)| std::ptr::eq(*text, json))
+            .or_else(|| parsed.iter().find(|(text, _)| *text == json));
+        if let Some((_, bundle)) = known {
+            return bundle.clone();
+        }
+        let bundle = parse_bundle(json);
+        parsed.push((json, bundle.clone()));
+        bundle
+    })
+}
 
 /// Localized text: one entry per language code.
 ///
@@ -173,8 +204,8 @@ impl I18nText {
         self.get(&ctx.locale)
     }
 
-    /// The text of `key` in each bundle that has it, `{name}` placeholders filled from `vars` —
-    /// what [`bundle_text!`](crate::bundle_text) calls with the module's embedded bundles.
+    /// The text of `key` in each bundle that has it, `{name}` placeholders filled from `vars`. For the
+    /// module's own bundles, [`bundle_text!`](crate::bundle_text) finds them and parses them once.
     ///
     /// `bundles` are `(language, JSON)` pairs, flat `{ "key": "text" }` objects; the first bundle
     /// of a language that has the key wins. A bundle that does not parse is skipped.
@@ -187,15 +218,43 @@ impl I18nText {
     /// assert_eq!(text, I18nText::new("3 nuits", "3 nights"));
     /// ```
     pub fn from_bundles(bundles: &[(&str, &str)], key: &str, vars: &[(&str, &str)]) -> Self {
+        Self::from_parsed(
+            bundles
+                .iter()
+                .map(|(lang, json)| (*lang, parse_bundle(json))),
+            key,
+            vars,
+        )
+    }
+
+    /// [`Self::from_bundles`] over embedded bundles, each parsed once — what
+    /// [`bundle_text!`](crate::bundle_text) expands to.
+    #[doc(hidden)]
+    pub fn from_static_bundles(
+        bundles: &'static [(&'static str, &'static str)],
+        key: &str,
+        vars: &[(&str, &str)],
+    ) -> Self {
+        Self::from_parsed(
+            bundles
+                .iter()
+                .map(|(lang, json)| (*lang, parsed_bundle(json))),
+            key,
+            vars,
+        )
+    }
+
+    fn from_parsed<'a>(
+        bundles: impl Iterator<Item = (&'a str, Bundle)>,
+        key: &str,
+        vars: &[(&str, &str)],
+    ) -> Self {
         let mut text = Self::default();
-        for (language, json) in bundles {
-            let Ok(serde_json::Value::Object(bundle)) = serde_json::from_str(json) else {
-                continue;
-            };
+        for (language, bundle) in bundles {
             let Some(raw) = bundle.get(key).and_then(serde_json::Value::as_str) else {
                 continue;
             };
-            let slot = match *language {
+            let slot = match language {
                 "fr" => &mut text.fr,
                 "en" => &mut text.en,
                 other => text.others.entry(other.to_string()).or_default(),
@@ -316,6 +375,35 @@ mod tests {
         );
         let email: crate::host::email::LocalizedEmailText = text.into();
         assert_eq!(email.translations["it"], "Ciao Ada");
+    }
+
+    #[test]
+    fn static_bundles_are_parsed_once() {
+        static BUNDLES: &[(&str, &str)] = &[
+            ("fr", r#"{"k":"Salut {who}","l":"Au revoir"}"#),
+            ("en", "not json"),
+            ("en", r#"{"k":"Hi {who}"}"#),
+            ("fr", r#"{"k":"ignored"}"#),
+        ];
+        let parsed = || PARSED.with_borrow(Vec::len);
+        for who in ["Ada", "Alan"] {
+            assert_eq!(
+                I18nText::from_static_bundles(BUNDLES, "k", &[("who", who)]),
+                I18nText::from_bundles(BUNDLES, "k", &[("who", who)])
+            );
+            assert_eq!(parsed(), BUNDLES.len());
+        }
+        assert_eq!(
+            I18nText::from_static_bundles(BUNDLES, "l", &[]),
+            I18nText::new("Au revoir", "")
+        );
+
+        let twin: &'static str = Box::leak(BUNDLES[0].1.to_string().into_boxed_str());
+        assert!(Rc::ptr_eq(
+            &parsed_bundle(BUNDLES[0].1),
+            &parsed_bundle(twin)
+        ));
+        assert_eq!(parsed(), BUNDLES.len());
     }
 
     #[test]

@@ -80,7 +80,7 @@ fn expand_in(root: &Path, parsed: BundleText) -> syn::Result<TokenStream2> {
         .map_or_else(|| quote! { &[] }, |vars| quote! { #vars });
     Ok(quote! {{
         static PORTAKI_BUNDLES: &[(&str, &str)] = &[#(#entries),*];
-        ::portaki_sdk::contracts::i18n::I18nText::from_bundles(PORTAKI_BUNDLES, #key, #vars)
+        ::portaki_sdk::contracts::i18n::I18nText::from_static_bundles(PORTAKI_BUNDLES, #key, #vars)
     }})
 }
 
@@ -182,7 +182,7 @@ mod tests {
         let expand = |input: &str| expand_in(root.path(), syn::parse_str(input).unwrap());
         let tokens = expand(r#""b", &[("name", "Ada")]"#).unwrap().to_string();
         assert!(tokens.contains("include_str !"), "{tokens}");
-        assert!(tokens.contains("from_bundles"), "{tokens}");
+        assert!(tokens.contains("from_static_bundles"), "{tokens}");
         assert!(expand(r#""a""#).is_ok());
         assert!(
             expand("key_at_runtime").is_ok(),
